@@ -137,10 +137,10 @@
     <div class="box row-top">
       <div>
         <h1>تقدمي — متابعة الأيام والساعات</h1>
-        <div class="muted" id="statusText">شغال محلياً بدون n8n</div>
+        <div class="muted" id="statusText">جاري التهيئة...</div>
       </div>
       <div class="btns">
-        <button class="primary" type="button" onclick="saveNow()">حفظ</button>
+        <button class="primary" type="button" onclick="saveNow()">حفظ ومزامنة</button>
         <button type="button" onclick="exportData()">تصدير JSON</button>
         <button type="button" onclick="document.getElementById('fileInput').click()">استيراد JSON</button>
         <input type="file" id="fileInput" accept=".json" style="display:none" onchange="importData(event)" />
@@ -188,7 +188,22 @@
     </div>
   </div>
 
-  <script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getDatabase, ref, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyDV2qBpG7TNboz1qt-sgf9Ljwk1r7rFkM",
+      authDomain: "my-progress-2cbf1.firebaseapp.com",
+      databaseURL: "https://my-progress-2cbf1-default-rtdb.firebaseio.com",
+      projectId: "my-progress-2cbf1",
+      storageBucket: "my-progress-2cbf1.firebasestorage.app",
+      messagingSenderId: "974388357100",
+      appId: "1:974388357100:web:8ef23040c6e8f23b2f42c9",
+      measurementId: "G-1TRZ9M61DB"
+    };
+
+    const USER_DOC_PATH = "taqadomi_users/main_account";
     const KEY = "taqadomi_simple_v1";
     const DAYS = ["السبت", "الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة"];
     const GOALS = [
@@ -201,6 +216,18 @@
 
     let dayIdx = 0;
     let mem = {};
+    let db = null;
+    let dbRef = null;
+    let isFirebaseReady = false;
+
+    try {
+      const app = initializeApp(firebaseConfig);
+      db = getDatabase(app);
+      dbRef = ref(db, USER_DOC_PATH);
+      isFirebaseReady = true;
+    } catch (_) {
+      isFirebaseReady = false;
+    }
 
     function readStore() {
       try { return localStorage.getItem(KEY); } catch (_) { return mem[KEY] || null; }
@@ -229,6 +256,11 @@
       return freshData();
     })();
 
+    function setStatus(msg) {
+      const el = document.getElementById("statusText");
+      if (el) el.textContent = msg;
+    }
+
     function calcDay(d) {
       const dayObj = data.week[d] || {};
       let hrs = 0, targetSum = 0, doneCount = 0;
@@ -245,75 +277,86 @@
       return { hrs, targetSum, pct };
     }
 
-    function saveNow() {
-      writeStore(JSON.stringify(data));
-      document.getElementById("statusText").textContent = "تم الحفظ ✓";
+    async function syncToCloud() {
+      if (!isFirebaseReady || !dbRef) return;
+      try {
+        await set(dbRef, data);
+        setStatus("تم الحفظ والمزامنة أونلاين ✓");
+      } catch (_) {
+        setStatus("تم الحفظ محلياً (تحقق من Rules في Firebase)");
+      }
     }
 
-    function resetDay() {
+    window.saveNow = async function () {
+      writeStore(JSON.stringify(data));
+      setStatus("تم الحفظ محلياً ✓");
+      await syncToCloud();
+    };
+
+    window.resetDay = async function () {
       const d = DAYS[dayIdx];
       for (const g of GOALS) data.week[d][g.id] = { hours: 0, done: false };
-      saveNow();
       draw();
-    }
+      await window.saveNow();
+    };
 
-    function exportData() {
+    window.exportData = function () {
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "taqadomi-backup.json";
       a.click();
-    }
+    };
 
-    function importData(ev) {
+    window.importData = function (ev) {
       const f = ev.target.files && ev.target.files[0];
       if (!f) return;
       const r = new FileReader();
-      r.onload = () => {
+      r.onload = async () => {
         try {
           const p = JSON.parse(r.result);
           if (p && p.week) {
             data = p;
-            saveNow();
             draw();
+            await window.saveNow();
           }
         } catch (_) {}
       };
       r.readAsText(f);
       ev.target.value = "";
-    }
+    };
 
-    function changeHours(gId, delta) {
+    window.changeHours = async function (gId, delta) {
       const d = DAYS[dayIdx];
       const item = data.week[d][gId];
       item.hours = Math.max(0, Math.min(24, (Number(item.hours) || 0) + delta));
       const g = GOALS.find(x => x.id === gId);
       if (item.hours >= g.target) item.done = true;
       else if (delta < 0) item.done = false;
-      saveNow();
       draw();
-    }
+      await window.saveNow();
+    };
 
-    function setHoursDirect(gId, val) {
+    window.setHoursDirect = async function (gId, val) {
       const d = DAYS[dayIdx];
       const item = data.week[d][gId];
       const num = Math.max(0, Math.min(24, parseFloat(val) || 0));
       item.hours = num;
       const g = GOALS.find(x => x.id === gId);
       if (num >= g.target) item.done = true;
-      saveNow();
       draw();
-    }
+      await window.saveNow();
+    };
 
-    function toggleDone(gId) {
+    window.toggleDone = async function (gId) {
       const d = DAYS[dayIdx];
       const item = data.week[d][gId];
       item.done = !item.done;
       const g = GOALS.find(x => x.id === gId);
       if (item.done && (Number(item.hours) || 0) < g.target) item.hours = g.target;
-      saveNow();
       draw();
-    }
+      await window.saveNow();
+    };
 
     function draw() {
       const daysBar = document.getElementById("daysBar");
@@ -333,7 +376,7 @@
       const list = document.getElementById("goalsList");
       list.innerHTML = "";
       for (const g of GOALS) {
-        const item = data.week[currentDay][g.id];
+        const item = data.week[currentDay][g.id] || { hours: 0, done: false };
         const row = document.createElement("div");
         row.className = "goal-item";
         row.innerHTML = `
@@ -371,6 +414,25 @@
     }
 
     draw();
+
+    if (isFirebaseReady && dbRef) {
+      setStatus("متصل بقاعدة البيانات السحابية...");
+      onValue(dbRef, (snap) => {
+        const val = snap.val();
+        if (val && val.week) {
+          data = val;
+          writeStore(JSON.stringify(data));
+          draw();
+          setStatus("مزامنة مباشرة نشطة ✓");
+        } else {
+          syncToCloud();
+        }
+      }, () => {
+        setStatus("شغال محلياً (تحقق من قواعد Firebase)");
+      });
+    } else {
+      setStatus("شغال محلياً");
+    }
   </script>
 </body>
 </html>
